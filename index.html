@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wakefield">
+<meta name="theme-color" content="#80276c">
+<title>Wakefield Trains</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: quick, glanceable, like a station departure sign
+   IDEA: a platform departure board for one station
+   PICTURE: the next train's minutes, huge, on a commuter-rail purple band
+   COLOUR and TYPE: MBTA commuter purple, white, one amber accent for delays; Figtree
+   LAYOUT: one column: direction switch, big next train, then the following trains */
+:root{color-scheme:light dark;--bg:light-dark(#f6f4f7,#121014);--ink:light-dark(#17121a,#f3eef5);--mute:light-dark(#6b6070,#a89cad);--card:light-dark(#fff,#1d1920);--line:light-dark(#e4dde7,#2c2630);--cr:#80276c;--amber:#ffb400;--red:#e6261f}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+.top{background:var(--cr);color:#fff;padding:calc(env(safe-area-inset-top) + 20px) 20px 28px}
+.wrap{max-width:560px;margin:0 auto}
+h1{margin:0;font-size:15px;font-weight:700;opacity:.85;display:flex;justify-content:space-between;gap:12px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:rgba(0,0,0,.25);border-radius:14px;padding:4px;margin:14px 0 22px}
+.seg button{font:700 16px Figtree,sans-serif;min-height:44px;border:0;border-radius:10px;background:transparent;color:#fff;cursor:pointer}
+.seg button[aria-pressed=true]{background:#fff;color:var(--cr)}
+.seg button:focus-visible,.btn:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.lbl{font-size:15px;opacity:.85}
+.big{font-size:clamp(72px,24vw,128px);font-weight:800;line-height:.95;letter-spacing:-.02em;white-space:nowrap}
+.big small{font-size:.32em;font-weight:700;letter-spacing:0;margin-left:6px}
+.sub{font-size:17px;margin-top:8px;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.tag{font-size:13px;font-weight:700;padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.18);white-space:nowrap}
+.tag.late{background:var(--amber);color:#1a1200}.tag.x{background:var(--red);color:#fff}
+.list{padding:18px 20px 8px}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.row b{font-size:26px;font-weight:800;white-space:nowrap;grid-row:span 2;text-align:right}
+.row .t{font-weight:700;font-size:17px;white-space:nowrap}
+.row .d{color:var(--mute);font-size:14px}
+.row .late{color:#b07800;font-weight:700}.row .x{color:var(--red);font-weight:700}
+.foot{padding:4px 20px calc(env(safe-area-inset-bottom) + 24px);color:var(--mute);font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.btn{font:700 15px Figtree,sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.msg{padding:24px 0 4px;font-size:18px}
+@media(prefers-reduced-motion:no-preference){.pulse{animation:p 1.6s ease-in-out infinite}@keyframes p{50%{opacity:.45}}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <h1><span>Wakefield · Haverhill Line</span><span id="clock"></span></h1>
+  <div class="seg" role="group" aria-label="Direction">
+    <button id="d1" data-d="1">To Boston</button>
+    <button id="d0" data-d="0">To Haverhill</button>
+  </div>
+  <div id="hero"><div class="msg pulse">Loading trains…</div></div>
+</div></header>
+<main class="wrap">
+  <div class="list" id="list"></div>
+  <div class="foot"><span id="upd">&nbsp;</span><button class="btn" id="refresh">Refresh</button></div>
+</main>
+<script>
+{
+const API='https://api-v3.mbta.com/schedules';
+const STOPS='WR-0099,WR-0099-01,WR-0099-02';
+const TZ='America/New_York';
+let dir='1';
+try{dir=localStorage.getItem('wkf-dir')||'1'}catch(e){}
+let last=null,busy=false;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=d=>d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:TZ});
+const bostonHM=d=>{const p=new Intl.DateTimeFormat('en-US',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:TZ}).formatToParts(d);return p.find(x=>x.type==='hour').value+':'+p.find(x=>x.type==='minute').value};
+
+function setDir(d){
+  dir=d;try{localStorage.setItem('wkf-dir',d)}catch(e){}
+  for(const b of document.querySelectorAll('.seg button'))b.setAttribute('aria-pressed',b.dataset.d===d);
+  last=null;$('hero').innerHTML='<div class="msg pulse">Loading trains…</div>';$('list').innerHTML='';
+  load();
+}
+
+async function load(){
+  if(busy)return;busy=true;
+  // look back 30 min so a late train still shows after its scheduled time
+  const since=bostonHM(new Date(Date.now()-30*60000));
+  const url=`${API}?filter[stop]=${STOPS}&filter[route]=CR-Haverhill&filter[direction_id]=${dir}&filter[min_time]=${since}&sort=departure_time&page[limit]=8&include=prediction,trip`;
+  try{
+    const r=await fetch(url);
+    if(!r.ok)throw new Error('MBTA returned '+r.status);
+    const j=await r.json();
+    const inc={};for(const x of j.included||[])inc[x.type+':'+x.id]=x;
+    const now=Date.now();
+    last=j.data.map(s=>{
+      const a=s.attributes,rel=s.relationships;
+      const sched=new Date(a.arrival_time||a.departure_time);
+      const p=rel.prediction?.data&&inc['prediction:'+rel.prediction.data.id];
+      const pa=p?.attributes;
+      const cancelled=pa&&['CANCELLED','SKIPPED'].includes(pa.schedule_relationship);
+      const live=pa&&(pa.arrival_time||pa.departure_time)?new Date(pa.arrival_time||pa.departure_time):null;
+      const trip=inc['trip:'+rel.trip?.data?.id];
+      return{sched,live,when:live||sched,cancelled,status:pa?.status,head:trip?.attributes?.headsign||'',num:trip?.attributes?.name||''};
+    }).filter(t=>t.when.getTime()>now-60000).slice(0,4);
+    render();
+    $('upd').textContent='Updated '+fmt(new Date());
+  }catch(e){
+    $('upd').textContent='Could not reach the MBTA. Tap Refresh to try again.';
+    if(!last)$('hero').innerHTML='<div class="msg">No connection to the MBTA right now.</div>';
+  }finally{busy=false}
+}
+
+function mins(t){return Math.max(0,Math.round((t.when-Date.now())/60000))}
+function dur(m){return m<60?m+' min':Math.floor(m/60)+'h '+String(m%60).padStart(2,'0')+'m'}
+function delay(t){return t.live?Math.round((t.live-t.sched)/60000):0}
+function tags(t,cls){
+  if(t.cancelled)return`<span class="${cls} x">Cancelled</span>`;
+  const d=delay(t);
+  if(t.live&&d>=2)return`<span class="${cls} late">${d} min late</span>`;
+  if(t.live)return`<span class="${cls}">Live · on time</span>`;
+  return`<span class="${cls}">Scheduled</span>`;
+}
+
+function render(){
+  $('clock').textContent=fmt(new Date());
+  if(!last)return;
+  const ok=last.filter(t=>!t.cancelled);
+  const first=ok[0];
+  if(!first){
+    $('hero').innerHTML='<div class="msg">No more trains in the next few hours. Check back tomorrow morning.</div>';
+  }else{
+    const m=mins(first);
+    $('hero').innerHTML=`<div class="lbl">Next train arrives in</div>
+      <div class="big">${m===0?'Now':m+'<small>min</small>'}</div>
+      <div class="sub"><span>${esc(fmt(first.when))} to ${esc(first.head)}</span>${tags(first,'tag')}</div>`;
+  }
+  $('list').innerHTML=last.filter(t=>t!==first).map(t=>{
+    const d=delay(t);
+    const note=t.cancelled?'<span class="x">Cancelled</span>':t.live&&d>=2?`<span class="late">${d} min late</span> · was ${esc(fmt(t.sched))}`:t.live?'Live · on time':'Scheduled';
+    return`<div class="row"><span class="t">${esc(fmt(t.when))} · ${esc(t.head)}</span><b>${t.cancelled?'—':dur(mins(t))}</b><span class="d">${note}${t.num?' · Train '+esc(t.num):''}</span></div>`;
+  }).join('');
+}
+
+for(const b of document.querySelectorAll('.seg button'))b.addEventListener('click',()=>setDir(b.dataset.d));
+$('refresh').addEventListener('click',load);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+setInterval(load,30000);
+setInterval(render,15000);
+setDir(dir);
+}
+</script>
+</body>
+</html>
